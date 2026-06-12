@@ -1,0 +1,7 @@
+# Overlay the patched goInception binary (built on host:
+#   GOTOOLCHAIN=go1.22.1 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/goInception tidb-server/main.go
+# ) on the exact official image digest currently running in production,
+# so the only difference from the live image is /goInception itself.
+FROM hanchuanchuan/goinception@sha256:b3c0dd26fb50d1660f0ae86de118a336ff335464efa402efa5dd6da77ed8ba46
+
+COPY bin/goInception /goInception
