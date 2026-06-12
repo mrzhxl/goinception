@@ -1,108 +1,77 @@
-# goInception
+# goInception (MySQL 8.4 兼容版)
 
-<!-- [![travis-ci](https://img.shields.io/travis/hanchuanchuan/goInception.svg)](https://travis-ci.org/hanchuanchuan/goInception) -->
-[![CircleCI Status](https://circleci.com/gh/hanchuanchuan/goInception.svg?style=shield)](https://circleci.com/gh/hanchuanchuan/goInception)
-[![GitHub release](https://img.shields.io/github/release-pre/hanchuanchuan/goInception.svg?style=brightgreen)](https://github.com/hanchuanchuan/goInception/releases)
-[![codecov](https://codecov.io/gh/hanchuanchuan/goInception/branch/master/graph/badge.svg)](https://codecov.io/gh/hanchuanchuan/goInception)
-[![](https://img.shields.io/badge/go-1.22.1-brightgreen.svg)](https://golang.org/dl/)
-[![TiDB](https://img.shields.io/badge/TiDB-v2.1.1-brightgreen.svg)](https://github.com/pingcap/tidb)
-![](https://img.shields.io/github/downloads/hanchuanchuan/goInception/total.svg)
-![](https://img.shields.io/github/license/hanchuanchuan/goInception.svg)
+`goinception:v1.3.0-98-mysql84fix` — 在官方 goInception 镜像基础上修复 MySQL 8.4+ 备份失败问题的补丁镜像。
 
+## 这个镜像解决什么问题
 
-**[[English]](README.md)**
-**[[Chinese]](README.zh.md)**
+MySQL 8.4 起移除了 `SHOW MASTER STATUS` 语句(改名为 `SHOW BINARY LOG STATUS`)。官方 goInception(已停止维护,最后版本 2024-11)在执行带备份的工单时,用 `SHOW MASTER STATUS` 获取 binlog 位点来生成回滚语句,因此对 MySQL ≥ 8.4 的目标库执行任何带备份的 SQL 工单都会失败,报错:
 
-
-goInception is a MySQL maintenance tool, which can be used to review, implement, backup, and generate SQL statements for rollback. It parses SQL syntax and returns the result of the review based on custom rules.
-
-**Documentation:**
-**[[Document]](https://hanchuanchuan.github.io/goInception/)**
-**[[中文文档]](https://hanchuanchuan.github.io/goInception/zh/)**
-
-**[[Changelog]](https://hanchuanchuan.github.io/goInception/changelog.html)**
-
-
-----
-
-### Quick start
-
-
-#### Binary
-
-[goInception Download](https://github.com/hanchuanchuan/goInception/releases)
-
-
-#### Docker Image
 ```
-docker pull hanchuanchuan/goinception
+Execute: You have an error in your SQL syntax ... near 'MASTER STATUS' (sql: SHOW MASTER STATUS;).
+Execute: 无法获取master binlog信息.
 ```
 
+本镜像修复后,目标库为 MySQL ≥ 8.4 时自动改用 `SHOW BINARY LOG STATUS`(两者返回列完全相同),低版本 MySQL 和 MariaDB 行为不变。
 
-#### Source code compilation
+## 与官方镜像的差异(完整列表)
 
-***go version 1.14+ (go mod)***
+仅一处:`/goInception` 二进制。其余所有镜像层(alpine 基底、glibc、pt-online-schema-change、gh-ost、dumb-init、默认配置)与官方 `hanchuanchuan/goinception:latest`(digest `sha256:b3c0dd26fb50...`)逐字节相同。
+
+二进制相对官方源码(master @ `cfb88db`,即 `v1.3.0-97`)的代码改动只有 5 行,位于
+`session/session_inception.go` 的 `mysqlFetchMasterBinlogPosition()`:
+
+```go
+sql := "SHOW MASTER STATUS;"
+if s.dbType == DBTypeMysql && s.dbVersion >= 80400 {
+    sql = "SHOW BINARY LOG STATUS;"
+}
+```
+
+补丁来源:社区 fork [young-0/goInception@a97ca25e](https://github.com/young-0/goInception/commit/a97ca25e1c4cb5394bf7fe7d01029bf3c717ad0a)(原样 cherry-pick,未做其他改动)。
+
+## 版本标识
+
+服务启动后通过 MySQL 协议可查询版本,补丁版会报告:
+
+```
+inception get variables like 'version';
+-- v1.3.0-98-g7abdc30   (官方线上版本为 v1.3.0-97-gcfb88db)
+```
+
+## 构建方法(可复现)
 
 ```bash
 git clone https://github.com/hanchuanchuan/goInception.git
-cd goInception
-go build -o goInception tidb-server/main.go
+cd goInception                      # master HEAD = cfb88db
+curl -sL https://github.com/young-0/goInception/commit/a97ca25e1c.patch | git am
 
-./goInception -config=config/config.toml
+# 静态编译 linux/amd64 二进制(工具链版本以 go.mod 为准)
+GOTOOLCHAIN=go1.22.1 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -o bin/goInception tidb-server/main.go
+
+# 以线上同 digest 官方镜像为基底,仅覆盖二进制
+docker build --platform linux/amd64 -f Dockerfile.mysql84fix \
+  -t goinception:v1.3.0-98-mysql84fix .
 ```
 
-----
+`Dockerfile.mysql84fix`:
 
-#### Associated SQL audit platform
+```dockerfile
+FROM hanchuanchuan/goinception@sha256:b3c0dd26fb50d1660f0ae86de118a336ff335464efa402efa5dd6da77ed8ba46
+COPY bin/goInception /goInception
+```
 
-* [Archery](https://github.com/hhyo/Archery) `Query support (MySQL/MsSQL/Redis/PostgreSQL), MySQL optimization (SQLAdvisor|SOAR|SQLTuning), slow log management, table structure comparison, session management, Alibaba Cloud RDS management, etc.`
+## 使用方式
 
+与官方镜像完全相同,直接替换镜像引用即可(Archery 的 `archery-goinception` Deployment 把
+`hanchuanchuan/goinception:latest` 换成本镜像),配置文件、端口(4000)、启动命令均无变化。
 
-#### Acknowledgments
-    GoInception reconstructs from the Inception which is a well-known MySQL auditing tool and uses TiDB SQL parser.
+## 回滚
 
-- [Inception](https://github.com/hanchuanchuan/inception)
-- [TiDB](https://github.com/pingcap/tidb)
+镜像改回 `hanchuanchuan/goinception:latest`(或其 digest `sha256:b3c0dd26fb50...`)即回到原状,无任何数据或配置迁移。
 
-#### Sponsorship and support
-- [Sponsorship and support](https://hanchuanchuan.github.io/goInception/support.html)
+## 已知限制
 
-#### Contact
-
-QQ group talk: **499262190**
-e-mail: `chuanchuanhan@gmail.com`
-
-### Contributing
-
-Welcome and thank you very much for your contribution. For the process of submitting PR, please refer to [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-
-## Contributors
-
-### Code Contributors
-
-This project exists thanks to all the people who contribute. [[Contribute](CONTRIBUTING.md)].
-<a href="https://github.com/hanchuanchuan/goInception/graphs/contributors"><img src="https://opencollective.com/goInception/contributors.svg?width=890&button=false" /></a>
-
-### Financial Contributors
-
-Become a financial contributor and help us sustain our community. [[Contribute](https://opencollective.com/goInception/contribute)]
-
-#### Individuals
-
-<a href="https://opencollective.com/goInception"><img src="https://opencollective.com/goInception/individuals.svg?width=890"></a>
-
-#### Organizations
-
-Support this project with your organization. Your logo will show up here with a link to your website. [[Contribute](https://opencollective.com/goInception/contribute)]
-
-<a href="https://opencollective.com/goInception/organization/0/website"><img src="https://opencollective.com/goInception/organization/0/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/1/website"><img src="https://opencollective.com/goInception/organization/1/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/2/website"><img src="https://opencollective.com/goInception/organization/2/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/3/website"><img src="https://opencollective.com/goInception/organization/3/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/4/website"><img src="https://opencollective.com/goInception/organization/4/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/5/website"><img src="https://opencollective.com/goInception/organization/5/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/6/website"><img src="https://opencollective.com/goInception/organization/6/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/7/website"><img src="https://opencollective.com/goInception/organization/7/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/8/website"><img src="https://opencollective.com/goInception/organization/8/avatar.svg"></a>
-<a href="https://opencollective.com/goInception/organization/9/website"><img src="https://opencollective.com/goInception/organization/9/avatar.svg"></a>
+- 基础镜像沿用官方 2022 年的 alpine 层,未刷新系统包(与当前生产环境一致,未变好也未变差)。
+- 仅构建了 linux/amd64(与 EKS 节点架构一致)。
+- 上游 goInception 已停止维护;若 MySQL 后续版本再有协议/语法变更,需在此基础上继续打补丁。
